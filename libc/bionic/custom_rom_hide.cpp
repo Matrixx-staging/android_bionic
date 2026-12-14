@@ -554,7 +554,8 @@ int custom_rom_hide_filter_vintf(const char* path) {
 }
 
 static const char* const kSpoofedEmptyProps[] = {
-    "ro.crdroid.version", "ro.lineage.version", "ro.lineage.build.version", "ro.cm.build.version",
+    "ro.matrixx.version", "ro.lineage.version", "ro.lineage.build.version", "ro.cm.build.version",
+    "ro.matrixx.spoof.pif", "ro.matrixx.spoof.trickystore",
     "ro.modversion", "init.svc_debug_pid.adb_root", "init.svc_debug_pid.adbd",
     "init.svc.adb_root", "init.svc.adbd", "service.adb.root", nullptr
 };
