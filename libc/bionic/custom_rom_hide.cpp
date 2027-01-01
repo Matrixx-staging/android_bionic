@@ -144,6 +144,22 @@ static bool is_app_process() {
     return true;
 }
 
+// The native zygotes switch to the app's UID before they switch to its SELinux domain. In between
+// they are still platform code: they need the real files, and may not write to a memfd.
+static bool is_native_zygote_domain() {
+    int fd = raw_openat("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+
+    char context[64];
+    ssize_t n = raw_read(fd, context, sizeof(context) - 1);
+    raw_close(fd);
+    if (n <= 0) return false;
+    context[n] = '\0';
+
+    return strncmp(context, "u:r:zygote_next:", 16) == 0 ||
+           strncmp(context, "u:r:native_app_zygote:", 22) == 0;
+}
+
 static const char* path_basename(const char* path) {
     const char* slash = strrchr(path, '/');
     return slash ? slash + 1 : path;
@@ -256,6 +272,20 @@ static int create_encoded_memfd(const char* path) {
     char memfd_name[250];
     snprintf(memfd_name, sizeof(memfd_name), "axion:%s", path);
     return raw_memfd_create(memfd_name, 0);
+}
+
+// Returns the filtered copy, or -1 if nothing could be written to it, so that the caller opens the
+// real file instead of handing out an empty one.
+static int finish_memfd(int mem_fd, char* content, int saved_errno) {
+    free(content);
+    if (raw_lseek(mem_fd, 0, SEEK_CUR) <= 0) {
+        raw_close(mem_fd);
+        mem_fd = -1;
+    } else {
+        raw_lseek(mem_fd, 0, SEEK_SET);
+    }
+    errno = saved_errno;
+    return mem_fd;
 }
 
 ssize_t custom_rom_hide_readlink_post(char* buf, size_t size, ssize_t ret) {
@@ -409,7 +439,7 @@ int custom_rom_hide_filter_proc(const char* path) {
 
     int saved_errno = errno;
     ProcFilterType type = get_proc_filter_type(path);
-    if (type == PROC_FILTER_NONE) { errno = saved_errno; return -1; }
+    if (type == PROC_FILTER_NONE || is_native_zygote_domain()) { errno = saved_errno; return -1; }
 
     size_t file_size = 0;
     char* content = read_file_raw(path, &file_size);
@@ -436,10 +466,7 @@ int custom_rom_hide_filter_proc(const char* path) {
         }
     }
 
-    free(content);
-    raw_lseek(mem_fd, 0, SEEK_SET);
-    errno = saved_errno;
-    return mem_fd;
+    return finish_memfd(mem_fd, content, saved_errno);
 }
 
 static const char* const kSepolicyFilterPaths[] = {
@@ -464,7 +491,7 @@ int custom_rom_hide_filter_sepolicy(const char* path) {
     for (const char* const* p = kSepolicyFilterPaths; *p; ++p) {
         if (strcmp(path, *p) == 0) { match = true; break; }
     }
-    if (!match) { errno = saved_errno; return -1; }
+    if (!match || is_native_zygote_domain()) { errno = saved_errno; return -1; }
 
     size_t file_size = 0;
     char* content = read_file_raw(path, &file_size);
@@ -484,10 +511,7 @@ int custom_rom_hide_filter_sepolicy(const char* path) {
         pos += line_len;
     }
 
-    free(content);
-    raw_lseek(mem_fd, 0, SEEK_SET);
-    errno = saved_errno;
-    return mem_fd;
+    return finish_memfd(mem_fd, content, saved_errno);
 }
 
 static const char* const kVintfFilterPaths[] = {
@@ -513,7 +537,7 @@ int custom_rom_hide_filter_vintf(const char* path) {
     for (const char* const* p = kVintfFilterPaths; *p; ++p) {
         if (strcmp(path, *p) == 0) { match = true; break; }
     }
-    if (!match) { errno = saved_errno; return -1; }
+    if (!match || is_native_zygote_domain()) { errno = saved_errno; return -1; }
 
     size_t file_size = 0;
     char* content = read_file_raw(path, &file_size);
@@ -547,10 +571,7 @@ int custom_rom_hide_filter_vintf(const char* path) {
         pos += line_len;
     }
 
-    free(content);
-    raw_lseek(mem_fd, 0, SEEK_SET);
-    errno = saved_errno;
-    return mem_fd;
+    return finish_memfd(mem_fd, content, saved_errno);
 }
 
 static const char* const kSpoofedEmptyProps[] = {
